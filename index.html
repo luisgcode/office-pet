@@ -733,7 +733,7 @@ function exportUSDZ(){
   P.root.visible = vis; P.bub.text = undefined;
   return zipAligned({'pet.usda': strToU8(usda), ...files});
 }
-let iosURL = null; window.__usdz = exportUSDZ;
+let iosURL = null;
 
 $('#arBtn').onclick = async () => {
   if (!S.hatched){ toast('Hatch your egg first!'); return; }
