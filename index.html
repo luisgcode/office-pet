@@ -55,6 +55,8 @@ button:active{transform:scale(.93)}
 #log .e{display:flex;gap:8px;padding:5px 0;border-bottom:1px solid #0000000d}
 #log .e small{margin-left:auto;opacity:.55;white-space:nowrap}
 #arNote{font-size:13px;opacity:.75;margin:8px 2px}
+body.park #stats,body.park nav,body.park #bottom,body.park #info{display:none}
+body.park #name{width:12em}
 model-viewer{width:100%;height:40vh;background:#f6f3fb;border-radius:16px;--poster-color:transparent}
 </style>
 </head>
@@ -343,7 +345,7 @@ function jump(n, u, h){
   else { const k = Math.sin((u - .8)/.2*Math.PI); n.squash.scale.y *= 1 - .2*k; n.squash.scale.x *= 1 + .12*k; n.squash.scale.z *= 1 + .12*k; }
 }
 const happyEyes = (n, k) => { n.eyeL.scale.y *= 1 - .65*k; n.eyeR.scale.y *= 1 - .65*k; n.cheekL.scale.multiplyScalar(1 + .4*k); n.cheekR.scale.multiplyScalar(1 + .4*k); };
-const petPos = (y = 1.3) => new THREE.Vector3(live.px, y, live.pz);
+const petPos = (y = 1.3) => new THREE.Vector3(live.px + P.root.position.x, y, live.pz + P.root.position.z);
 
 const A = {};
 A.idle = {dur:() => 1 + Math.random()*1.2, pose(n, u, lt){ n.bodyG.rotation.y += Math.sin(lt*2.2)*.4; n.bodyG.rotation.z += Math.sin(lt*1.4)*.08; }};
@@ -753,6 +755,7 @@ $('#goAR').onclick = () => { if (mv.canActivateAR) mv.activateAR(); else toast('
 const ray = new THREE.Raycaster(), ptr = new THREE.Vector2(); let down = null;
 renderer.domElement.addEventListener('pointerdown', e => down = {x:e.clientX, y:e.clientY, t:performance.now()});
 renderer.domElement.addEventListener('pointerup', e => {
+  if (PARK) return;
   if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) return;
   const r = renderer.domElement.getBoundingClientRect();
   ptr.set((e.clientX - r.left)/r.width*2 - 1, -(e.clientY - r.top)/r.height*2 + 1); ray.setFromCamera(ptr, camera);
@@ -771,37 +774,106 @@ function resize(){
 addEventListener('resize', resize);
 
 // ---------- boot ----------
-tick(); currentMood = mood();
-rebuildPet(); live = new Sim(true);
-if (!S.hatched){ P.root.visible = false; egg = makeEgg(); scene.add(egg); $('#hint').textContent = 'Tap the egg to hatch it!'; }
-resize(); renderUI();
-setInterval(() => { tick(); refreshMood(); if ($('#p-diary').classList.contains('open')) renderLog(); }, 1000);
-setInterval(save, 10000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden){ tick(); refreshMood(); } else save(); });
-
+const PARK = new URLSearchParams(location.search).has('park');
 let last = performance.now(); const tq = new THREE.Quaternion();
-function frame(now){
-  requestAnimationFrame(frame);
-  const dt = Math.min(.05, (now - last)/1000); last = now;
-  if (egg){
-    eggKick = Math.max(0, eggKick - dt*2.5);
-    egg.rotation.z = Math.sin(now/1000*3)*.07 + Math.sin(now/1000*30)*.18*eggKick;
-    egg.position.y = Math.abs(Math.sin(now/1000*30))*.06*eggKick; egg.scale.setScalar(1 + eggTaps*.03);
-  } else {
-    live.step(dt); applyPose(live, currentMood);
-    const moodText = MOOD[currentMood][1], happyShow = currentMood === 'happy' && (now/1000 % 14) < 3;
-    const text = now < bubbleUntil ? bubbleTemp : (currentMood === 'happy' ? (happyShow ? moodText : null) : moodText);
-    if (text !== P.bub.text){ drawBubble(text); bubblePop = 0; }
-    P.n.bubble.visible = !!text;
-    bubblePop = Math.min(1, bubblePop + dt*3.5);
-    const el = 1 - Math.pow(2, -10*bubblePop)*Math.cos(bubblePop*Math.PI*2.5);
-    P.n.bubble.scale.setScalar(Math.max(.001, el));
-    P.root.updateMatrixWorld(true);
-    P.n.mover.getWorldQuaternion(tq).invert().multiply(camera.quaternion); P.n.bubble.quaternion.copy(tq);
-  }
-  updateParts(dt); controls.update(); renderer.render(scene, camera);
+function bubbleFor(pet, now, dt, defaultText){
+  const text = now < pet.bu ? pet.bt : defaultText;
+  if (text !== P.bub.text){ drawBubble(text); pet.bp = 0; }
+  P.n.bubble.visible = !!text;
+  pet.bp = Math.min(1, pet.bp + dt*3.5);
+  const el = 1 - Math.pow(2, -10*pet.bp)*Math.cos(pet.bp*Math.PI*2.5);
+  P.n.bubble.scale.setScalar(Math.max(.001, el)*(pet.small && text === pet.name ? .7 : 1));
+  P.root.updateMatrixWorld(true);
+  P.n.mover.getWorldQuaternion(tq).invert().multiply(camera.quaternion); P.n.bubble.quaternion.copy(tq);
 }
-requestAnimationFrame(frame);
+
+if (!PARK){
+  tick(); currentMood = mood();
+  rebuildPet(); live = new Sim(true);
+  if (!S.hatched){ P.root.visible = false; egg = makeEgg(); scene.add(egg); $('#hint').textContent = 'Tap the egg to hatch it!'; }
+  resize(); renderUI();
+  setInterval(() => { tick(); refreshMood(); if ($('#p-diary').classList.contains('open')) renderLog(); }, 1000);
+  setInterval(save, 10000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden){ tick(); refreshMood(); } else save(); });
+  const solo = {bt:null, bu:0, bp:0};
+  function frame(now){
+    requestAnimationFrame(frame);
+    const dt = Math.min(.05, (now - last)/1000); last = now;
+    if (egg){
+      eggKick = Math.max(0, eggKick - dt*2.5);
+      egg.rotation.z = Math.sin(now/1000*3)*.07 + Math.sin(now/1000*30)*.18*eggKick;
+      egg.position.y = Math.abs(Math.sin(now/1000*30))*.06*eggKick; egg.scale.setScalar(1 + eggTaps*.03);
+    } else {
+      live.step(dt); applyPose(live, currentMood);
+      solo.bt = bubbleTemp; solo.bu = bubbleUntil;
+      const moodText = MOOD[currentMood][1], happyShow = currentMood === 'happy' && (now/1000 % 14) < 3;
+      bubbleFor(solo, now, dt, currentMood === 'happy' ? (happyShow ? moodText : null) : moodText);
+    }
+    updateParts(dt); controls.update(); renderer.render(scene, camera);
+  }
+  requestAnimationFrame(frame);
+} else {
+  // ---------- park demo: several pets in one shared world ----------
+  document.body.classList.add('park');
+  $('#name').value = 'Office Park (demo)'; $('#name').readOnly = true;
+  garden.visible = false;
+  const park = new THREE.Group(); scene.add(park);
+  const pg = mesh(Cyl(4.6, 4.6, .14, 96), M('#c3ecae', {roughness:.9}), null, park, [0, -.07, 0]); pg.castShadow = false; pg.receiveShadow = true;
+  mesh(Cyl(4.7, 4.7, .1, 96), M('#a6d98d', {roughness:.9}), null, park, [0, -.12, 0]).castShadow = false;
+  const path = mesh(new THREE.RingGeometry(1.1, 1.5, 64), M('#f3e3c3', {roughness:1}), null, park, [0, .002, 0], null, [-Math.PI/2, 0, 0]); path.castShadow = false; path.receiveShadow = true;
+  mesh(Cyl(.6, .7, .25, 32), M('#d7d2e0'), null, park, [0, .12, 0]); mesh(Cyl(.5, .5, .05, 32), M('#8fd3ff', {roughness:.1}), null, park, [0, .25, 0]); mesh(Cyl(.08, .1, .5, 12), M('#d7d2e0'), null, park, [0, .45, 0]); mesh(Sph(.14, 16, 10), M('#8fd3ff', {roughness:.1}), null, park, [0, .72, 0]);
+  for (let i = 0; i < 9; i++){ const a = i/9*Math.PI*2 + .3, r = 4.0 + Math.random()*.4; const t = grp(null, park, [Math.cos(a)*r, 0, Math.sin(a)*r]); mesh(Cyl(.07, .1, .5, 10), M('#9b6b43'), null, t, [0, .25, 0]); mesh(Cone(.45, .9, 14), M(rnd(['#5aa64a','#6cc35a','#4f9a46'])), null, t, [0, .85, 0]); mesh(Cone(.33, .65, 14), M('#7ed6a0'), null, t, [0, 1.25, 0]); }
+  for (let i = 0; i < 26; i++){ const a = Math.random()*Math.PI*2, r = 3.2 + Math.random()*1.2; const f = grp(null, park, [Math.cos(a)*r, 0, Math.sin(a)*r]); mesh(Cyl(.012, .012, .22, 6), M('#5aa64a'), null, f, [0, .11, 0]); mesh(Sph(.06, 12, 8), M(rnd(['#ff8fb1','#ffd93d','#b69cff','#ffffff','#ff9f43'])), null, f, [0, .23, 0], [1, .6, 1]); }
+  sun.shadow.camera.left = sun.shadow.camera.bottom = -5; sun.shadow.camera.right = sun.shadow.camera.top = 5; sun.shadow.camera.updateProjectionMatrix();
+  controls.maxDistance = 20; controls.target.set(0, .4, 0);
+  const mine = S.hatched ? {name:S.name, look:S.look, dress:S.dress} : {name:'Toby', look:randomLook(), dress:{hat:1, glasses:0, neck:0}};
+  const roster = [mine, ...['Mochi','Pip','Kiwi','Bean','Muffin'].map(n => ({name:n, look:randomLook(), dress:{hat:rnd([0,0,1,2,3,4]), glasses:rnd([0,0,1,2]), neck:rnd([0,1,2])}}))];
+  const moods = ['happy','happy','ok','hungry','happy','tired'];
+  const pets = roster.map((r, i) => {
+    const pp = buildPet(r.look, r.dress), a = i/roster.length*Math.PI*2 + .5, home = new THREE.Vector3(Math.cos(a)*2.6, 0, Math.sin(a)*2.2);
+    pp.root.position.copy(home); scene.add(pp.root);
+    return {P:pp, sim:new Sim(true), mood:moods[i], name:r.name, home, bt:null, bu:0, bp:0, small:true, busyUntil:0, timers:[]};
+  });
+  let friendships = 0; $('#mood').textContent = '🤝 0 new friends';
+  function meet(){
+    const now = performance.now(), free = pets.filter(p => p.busyUntil < now);
+    if (free.length < 2) return;
+    const a = rnd(free); let b; do { b = rnd(free); } while (b === a);
+    const mid = a.home.clone().add(b.home).multiplyScalar(.5), dir = a.home.clone().sub(b.home).normalize();
+    for (const [p, o, sgn] of [[a, b, 1], [b, a, -1]]){
+      const t = mid.clone().addScaledVector(dir, .42*sgn).sub(p.home);
+      p.sim.forced = [['walk', {to:{x:t.x, z:t.z}, speed:1}], ['wave'], ['happyJump'], ['walk', {to:{x:0, z:0}}]];
+      if (p.sim.cur) p.sim.cur.lt = p.sim.cur.dur;
+      p.busyUntil = now + 11000;
+      const d = Math.hypot(t.x - p.sim.px, t.z - p.sim.pz)/1 + .5;
+      p.timers.push([now + d*1000, () => { p.bt = `Hi ${o.name}!`; p.bu = performance.now() + 1900; }]);
+      p.timers.push([now + d*1000 + 2000, () => { p.bt = 'New friend!'; p.bu = performance.now() + 2400; }]);
+    }
+    const dd = Math.max(Math.hypot(...['x','z'].map(k => mid[k] - a.home[k])), Math.hypot(...['x','z'].map(k => mid[k] - b.home[k])));
+    setTimeout(() => { spawn('💖', mid.clone().setY(1.4), {n:7, spread:.9}); spawn('✨', mid.clone().setY(1), {n:5, spread:1}); friendships++; $('#mood').textContent = `🤝 ${friendships} new friend${friendships > 1 ? 's' : ''}`; }, (dd + .5)*1000 + 2200);
+  }
+  setTimeout(meet, 2500); setInterval(meet, 7000);
+  renderer.domElement.addEventListener('pointerup', e => {
+    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) return;
+    const r = renderer.domElement.getBoundingClientRect();
+    ptr.set((e.clientX - r.left)/r.width*2 - 1, -(e.clientY - r.top)/r.height*2 + 1); ray.setFromCamera(ptr, camera);
+    for (const p of pets) if (ray.intersectObject(p.P.root, true).length){ p.sim.forced = [['petted']]; if (p.sim.cur) p.sim.cur.lt = p.sim.cur.dur; P = p.P; live = p.sim; break; }
+  });
+  resize(); camera.position.set(0, 6.5, 10.5);
+  function frame(now){
+    requestAnimationFrame(frame);
+    const dt = Math.min(.05, (now - last)/1000); last = now;
+    for (const p of pets){
+      for (let i = p.timers.length - 1; i >= 0; i--) if (now >= p.timers[i][0]){ p.timers[i][1](); p.timers.splice(i, 1); }
+      P = p.P; live = p.sim; currentMood = p.mood;
+      p.sim.step(dt); applyPose(p.sim, p.mood);
+      if (bubbleUntil > now){ p.bt = bubbleTemp; p.bu = bubbleUntil; bubbleUntil = 0; }
+      bubbleFor(p, now, dt, p.mood === 'happy' || p.mood === 'ok' ? p.name : MOOD[p.mood][1]);
+    }
+    updateParts(dt); controls.update(); renderer.render(scene, camera);
+  }
+  requestAnimationFrame(frame);
+}
 </script>
 </body>
 </html>
