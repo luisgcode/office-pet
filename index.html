@@ -88,7 +88,7 @@ model-viewer{width:100%;height:40vh;background:#f6f3fb;border-radius:16px;--post
 <div class="panel" id="p-dress"><button class="close">✕</button><h3>Dress up</h3><div id="dressRows"></div></div>
 <div class="panel" id="p-diary"><button class="close">✕</button><h3>Diary</h3><div id="log"></div></div>
 <div class="panel" id="p-ar"><button class="close">✕</button><h3>See it in AR</h3>
-  <model-viewer id="mv" ar ar-modes="webxr scene-viewer quick-look" autoplay camera-controls shadow-intensity="1" exposure="1.1" interaction-prompt="none"></model-viewer>
+  <model-viewer id="mv" ar ar-modes="webxr scene-viewer quick-look" autoplay camera-controls shadow-intensity="1" exposure="1.1" interaction-prompt="none" camera-orbit="0deg 78deg 150%"></model-viewer>
   <p id="arNote"></p>
   <button class="wide big" id="goAR">📱 Put it on my desk</button></div>
 
@@ -100,6 +100,7 @@ model-viewer{width:100%;height:40vh;background:#f6f3fb;border-radius:16px;--post
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { zipSync, strToU8 } from 'three/addons/libs/fflate.module.js';
 
 const $ = s => document.querySelector(s);
 const clamp = v => Math.max(0, Math.min(100, v));
@@ -671,6 +672,69 @@ async function exportGLB(){
   try { return await new GLTFExporter().parseAsync(P.root, {binary:true, animations:[clip]}); }
   finally { P.root.scale.setScalar(1); P.root.visible = vis; P.bub.text = undefined; }
 }
+// Animated USDZ for iPhone AR Quick Look (transform animation as timeSamples)
+const fx5 = x => { const v = +x.toFixed(5); return Object.is(v, -0) ? 0 : v; };
+const mat4 = e => '( ' + [0,1,2,3].map(r => '(' + [0,1,2,3].map(c => fx5(e[r*4 + c])).join(', ') + ')').join(', ') + ' )';
+function pngBytes(cv){ const b = atob(cv.toDataURL('image/png').split(',')[1]); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+function zipAligned(files){
+  let offset = 0; const out = {};
+  for (const name in files){
+    const data = files[name], base = offset + 30 + name.length + 4, pad = (64 - base % 64) % 64;
+    out[name] = [data, {level:0, extra:{12345:new Uint8Array(pad)}}];
+    offset = base + pad + data.length;
+  }
+  return zipSync(out, {level:0});
+}
+function exportUSDZ(){
+  const m = currentMood, fps = 30, dt = 1/fps, sim = new Sim(false, SCRIPT[m]);
+  drawBubble(MOOD[m][1]); P.n.bubble.visible = !!MOOD[m][1];
+  const vis = P.root.visible; P.root.visible = true;
+  const samples = {}; for (const k in P.n) samples[k] = [];
+  let frames = 0;
+  while (sim.step(dt) && frames < 900){ applyPose(sim, m); for (const k in P.n){ const o = P.n[k]; o.updateMatrix(); samples[k].push(o.matrix.elements.slice()); } frames++; }
+  resetPose();
+  const files = {}, mats = new Map(); let matDefs = '', id = 0;
+  const matName = mt => {
+    if (mats.has(mt)) return mats.get(mt);
+    const nm = 'M' + mats.size; mats.set(mt, nm); const pre = `/Root/Materials/${nm}`;
+    let s = `    def Material "${nm}"\n    {\n      token outputs:surface.connect = <${pre}/PBR.outputs:surface>\n      def Shader "PBR"\n      {\n        uniform token info:id = "UsdPreviewSurface"\n`;
+    if (mt.map){
+      const tn = `textures/t${mats.size}.png`; files[tn] = pngBytes(mt.map.image);
+      s += `        color3f inputs:diffuseColor.connect = <${pre}/Tex.outputs:rgb>\n        color3f inputs:emissiveColor.connect = <${pre}/Tex.outputs:rgb>\n        float inputs:opacity.connect = <${pre}/Tex.outputs:a>\n        float inputs:opacityThreshold = 0.1\n        float inputs:roughness = 1\n        token outputs:surface\n      }\n`;
+      s += `      def Shader "Reader"\n      {\n        uniform token info:id = "UsdPrimvarReader_float2"\n        token inputs:varname = "st"\n        float2 outputs:result\n      }\n`;
+      s += `      def Shader "Tex"\n      {\n        uniform token info:id = "UsdUVTexture"\n        asset inputs:file = @${tn}@\n        float2 inputs:st.connect = <${pre}/Reader.outputs:result>\n        token inputs:sourceColorSpace = "sRGB"\n        token inputs:wrapS = "clamp"\n        token inputs:wrapT = "clamp"\n        float3 outputs:rgb\n        float outputs:a\n      }\n`;
+    } else {
+      const c = mt.color;
+      s += `        color3f inputs:diffuseColor = (${fx5(c.r)}, ${fx5(c.g)}, ${fx5(c.b)})\n        float inputs:roughness = ${fx5(mt.roughness ?? .5)}\n        float inputs:metallic = ${fx5(mt.metalness ?? 0)}\n` + (mt.opacity < 1 ? `        float inputs:opacity = ${fx5(mt.opacity)}\n` : '') + `        token outputs:surface\n      }\n`;
+    }
+    matDefs += s + '    }\n'; return nm;
+  };
+  const xf = o => {
+    let s;
+    if (samples[o.name]) s = `matrix4d xformOp:transform.timeSamples = {\n` + samples[o.name].map((e, i) => `${i}: ${mat4(e)},`).join('\n') + '\n}\n';
+    else { o.updateMatrix(); s = `matrix4d xformOp:transform = ${mat4(o.matrix.elements)}\n`; }
+    return s + 'uniform token[] xformOpOrder = ["xformOp:transform"]\n';
+  };
+  const geo = g => {
+    const p = g.attributes.position, nr = g.attributes.normal, uv = g.attributes.uv;
+    const idx = g.index ? Array.from(g.index.array) : [...Array(p.count).keys()];
+    const pts = [], nrm = [], st = [];
+    for (let i = 0; i < p.count; i++){ pts.push(`(${fx5(p.getX(i))}, ${fx5(p.getY(i))}, ${fx5(p.getZ(i))})`); nrm.push(`(${fx5(nr.getX(i))}, ${fx5(nr.getY(i))}, ${fx5(nr.getZ(i))})`); if (uv) st.push(`(${fx5(uv.getX(i))}, ${fx5(uv.getY(i))})`); }
+    return `int[] faceVertexCounts = [${new Array(idx.length/3).fill(3).join(', ')}]\nint[] faceVertexIndices = [${idx.join(', ')}]\npoint3f[] points = [${pts.join(', ')}]\nnormal3f[] normals = [${nrm.join(', ')}] (\n interpolation = "vertex"\n)\n` + (uv ? `texCoord2f[] primvars:st = [${st.join(', ')}] (\n interpolation = "vertex"\n)\n` : '') + 'uniform token subdivisionScheme = "none"\n';
+  };
+  const node = o => {
+    if (!o.visible) return '';
+    const nm = 'n' + (id++), kids = o.children.map(node).join('');
+    if (o.isMesh) return `def Mesh "${nm}" (\n prepend apiSchemas = ["MaterialBindingAPI"]\n)\n{\n${xf(o)}${geo(o.geometry)}` + (o.material.side === THREE.DoubleSide ? 'uniform bool doubleSided = 1\n' : '') + `rel material:binding = </Root/Materials/${matName(o.material)}>\n${kids}}\n`;
+    return `def Xform "${nm}"\n{\n${xf(o)}${kids}}\n`;
+  };
+  const body = P.root.children.map(node).join('');
+  const usda = `#usda 1.0\n(\n    customLayerData = {\n        string creator = "office-pet"\n    }\n    defaultPrim = "Root"\n    metersPerUnit = 1\n    upAxis = "Y"\n    startTimeCode = 0\n    endTimeCode = ${frames - 1}\n    timeCodesPerSecond = ${fps}\n    framesPerSecond = ${fps}\n)\n\ndef Xform "Root" (\n    assetInfo = {\n        string name = "Root"\n    }\n    kind = "component"\n)\n{\nmatrix4d xformOp:transform = ( (0.22, 0, 0, 0), (0, 0.22, 0, 0), (0, 0, 0.22, 0), (0, 0, 0, 1) )\nuniform token[] xformOpOrder = ["xformOp:transform"]\n${body}\n    def Scope "Materials"\n    {\n${matDefs}    }\n}\n`;
+  P.root.visible = vis; P.bub.text = undefined;
+  return zipAligned({'pet.usda': strToU8(usda), ...files});
+}
+let iosURL = null; window.__usdz = exportUSDZ;
+
 $('#arBtn').onclick = async () => {
   if (!S.hatched){ toast('Hatch your egg first!'); return; }
   openPanel('ar'); $('#arNote').textContent = 'Getting ' + S.name + ' ready...';
@@ -678,8 +742,9 @@ $('#arBtn').onclick = async () => {
     const glb = await exportGLB();
     if (arURL) URL.revokeObjectURL(arURL);
     arURL = URL.createObjectURL(new Blob([glb], {type:'model/gltf-binary'}));
+    if (isIOS){ if (iosURL) URL.revokeObjectURL(iosURL); iosURL = URL.createObjectURL(new Blob([exportUSDZ()], {type:'model/vnd.usdz+zip'})); mv.setAttribute('ios-src', iosURL); }
     mv.src = arURL;
-    $('#arNote').textContent = `${S.name} is ${MOOD[currentMood][0].slice(2).toLowerCase()} right now and will show it on your desk.` + (isIOS ? ' On iPhone the AR view is still for now (it moves here in the preview).' : '');
+    $('#arNote').textContent = `${S.name} is ${MOOD[currentMood][0].slice(2).toLowerCase()} right now and will show it on your desk.`;
   } catch(e){ $('#arNote').textContent = 'Could not prepare AR: ' + e.message; }
 };
 $('#goAR').onclick = () => { if (mv.canActivateAR) mv.activateAR(); else toast('Open this page on your phone to use AR'); };
